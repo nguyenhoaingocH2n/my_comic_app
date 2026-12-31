@@ -251,17 +251,19 @@ class _UploadComicScreenState extends State<UploadComicScreen> {
   bool _isSaving = false;
   int _savedCount = 0;
 
-  // Mở trình quản lý tệp của máy để chọn nhiều ảnh
+  // Mở trình quản lý tệp gốc của máy để thấy rõ tên file (1), (2), (3)...
   Future<void> _pickImagesFromFiles() async {
     final FilePickerResult? result = await FilePicker.platform.pickFiles(
-      type: FileType.image,
+      type: FileType.any, // Buộc Android mở Trình quản lý Tệp thay vì Thư viện ảnh
       allowMultiple: true,
     );
 
     if (result != null && result.files.isNotEmpty) {
       setState(() {
         for (final file in result.files) {
-          if (file.path != null) {
+          final ext = (file.extension ?? '').toLowerCase();
+          const allowed = ['jpg', 'jpeg', 'png', 'webp'];
+          if (file.path != null && allowed.contains(ext)) {
             _selectedImages.add(
               SelectedImage(
                 path: file.path!,
