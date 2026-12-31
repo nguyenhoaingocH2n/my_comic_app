@@ -416,14 +416,6 @@ class _UploadComicScreenState extends State<UploadComicScreen> {
 // ==========================================
 // 4. MÀN HÌNH ĐỌC TRUYỆN (CUỘN DỌC WEBTOON)
 // ==========================================
-class ReaderScreen extends StatefulWidget {
-  final Comic comic;
-  const ReaderScreen({super.key, required this.comic});
-
-  @override
-  State<ReaderScreen> createState() => _ReaderScreenState();
-}
-
 class _ReaderScreenState extends State<ReaderScreen> {
   bool _showUI = true;
 
@@ -435,9 +427,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
         children: [
           GestureDetector(
             onTap: () => setState(() => _showUI = !_showUI),
-            child: ListView.builder(
-              padding: EdgeInsets.zero,
+            child: ListView.separated(
+              padding: const EdgeInsets.only(top: 0, bottom: 24),
               itemCount: widget.comic.imagePaths.length,
+              separatorBuilder: (context, index) => const SizedBox(height: 12),
               itemBuilder: (context, index) {
                 final file = File(widget.comic.imagePaths[index]);
                 if (!file.existsSync()) {
@@ -450,7 +443,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   file,
                   fit: BoxFit.fitWidth,
                   width: double.infinity,
-                  cacheWidth: 1080, // Tối ưu RAM khi cuộn nhiều ảnh dài
+                  cacheWidth: 1080,
                 );
               },
             ),
