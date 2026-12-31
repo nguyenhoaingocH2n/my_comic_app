@@ -416,6 +416,13 @@ class _UploadComicScreenState extends State<UploadComicScreen> {
 // ==========================================
 // 4. MÀN HÌNH ĐỌC TRUYỆN (CUỘN DỌC WEBTOON)
 // ==========================================
+class ReaderScreen extends StatefulWidget {
+  final Comic comic;
+  const ReaderScreen({super.key, required this.comic});
+
+  @override
+  State<ReaderScreen> createState() => _ReaderScreenState();
+}
 class _ReaderScreenState extends State<ReaderScreen> {
   bool _showUI = true;
 
