@@ -1,8 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_image_compress/flutter_image_compress.dart';
-import 'package:image_picker/image_picker.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -66,6 +66,14 @@ class Comic {
       );
 }
 
+// Model tạm giữ đường dẫn và tên gốc lúc chọn ảnh
+class SelectedImage {
+  final String path;
+  final String name;
+
+  SelectedImage({required this.path, required this.name});
+}
+
 // ==========================================
 // 2. MÀN HÌNH TRANG CHỦ (DANH SÁCH TRUYỆN)
 // ==========================================
@@ -92,7 +100,6 @@ class _HomeScreenState extends State<HomeScreen> {
     if (rawData != null) {
       final List<dynamic> decoded = jsonDecode(rawData);
       _comics = decoded.map((e) => Comic.fromJson(e)).toList();
-      // Sắp xếp truyện mới nhất lên đầu
       _comics.sort((a, b) => b.createdAt.compareTo(a.createdAt));
     }
     setState(() => _isLoading = false);
@@ -105,7 +112,6 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _deleteComic(Comic comic) async {
-    // Xóa luôn thư mục chứa ảnh trên máy để giải phóng bộ nhớ
     for (final imgPath in comic.imagePaths) {
       final file = File(imgPath);
       if (await file.exists()) {
@@ -230,7 +236,7 @@ class _HomeScreenState extends State<HomeScreen> {
 }
 
 // ==========================================
-// 3. MÀN HÌNH ĐĂNG TRUYỆN (NÉN ẢNH + KÉO THẢ SẮP XẾP)
+// 3. MÀN HÌNH ĐĂNG TRUYỆN (CHỌN TỪ TỆP + HIỆN TÊN GỐC)
 // ==========================================
 class UploadComicScreen extends StatefulWidget {
   const UploadComicScreen({super.key});
@@ -241,18 +247,38 @@ class UploadComicScreen extends StatefulWidget {
 
 class _UploadComicScreenState extends State<UploadComicScreen> {
   final TextEditingController _titleController = TextEditingController();
-  final ImagePicker _picker = ImagePicker();
-  final List<XFile> _selectedImages = [];
+  final List<SelectedImage> _selectedImages = [];
   bool _isSaving = false;
   int _savedCount = 0;
 
-  Future<void> _pickImages() async {
-    final List<XFile> images = await _picker.pickMultiImage();
-    if (images.isNotEmpty) {
+  // Mở trình quản lý tệp của máy để chọn nhiều ảnh
+  Future<void> _pickImagesFromFiles() async {
+    final FilePickerResult? result = await FilePicker.platform.pickFiles(
+      type: FileType.image,
+      allowMultiple: true,
+    );
+
+    if (result != null && result.files.isNotEmpty) {
       setState(() {
-        _selectedImages.addAll(images);
+        for (final file in result.files) {
+          if (file.path != null) {
+            _selectedImages.add(
+              SelectedImage(
+                path: file.path!,
+                name: file.name, // Giữ đúng tên file gốc trong máy
+              ),
+            );
+          }
+        }
       });
     }
+  }
+
+  // Sắp xếp tự động theo tên file (A -> Z)
+  void _sortByName() {
+    setState(() {
+      _selectedImages.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    });
   }
 
   Future<void> _saveComic() async {
@@ -286,7 +312,6 @@ class _UploadComicScreenState extends State<UploadComicScreen> {
       final originalPath = _selectedImages[i].path;
       final targetPath = p.join(comicFolder.path, 'page_${i.toString().padLeft(4, '0')}.jpg');
 
-      // Tự động nén ảnh sang JPEG chất lượng 82%
       final XFile? compressedFile = await FlutterImageCompress.compressAndGetFile(
         originalPath,
         targetPath,
@@ -297,7 +322,6 @@ class _UploadComicScreenState extends State<UploadComicScreen> {
       if (compressedFile != null) {
         savedPaths.add(compressedFile.path);
       } else {
-        // Fallback nếu không nén được thì copy ảnh gốc
         await File(originalPath).copy(targetPath);
         savedPaths.add(targetPath);
       }
@@ -356,13 +380,24 @@ class _UploadComicScreenState extends State<UploadComicScreen> {
                         ),
                       ),
                       const SizedBox(height: 12),
-                      SizedBox(
-                        width: double.infinity,
-                        child: ElevatedButton.icon(
-                          onPressed: _pickImages,
-                          icon: const Icon(Icons.photo_library),
-                          label: Text('Chọn ảnh (${_selectedImages.length} ảnh đã chọn)'),
-                        ),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: ElevatedButton.icon(
+                              onPressed: _pickImagesFromFiles,
+                              icon: const Icon(Icons.folder_open),
+                              label: Text('Chọn từ tệp (${_selectedImages.length})'),
+                            ),
+                          ),
+                          if (_selectedImages.length > 1) ...[
+                            const SizedBox(width: 8),
+                            OutlinedButton.icon(
+                              onPressed: _sortByName,
+                              icon: const Icon(Icons.sort_by_alpha, size: 18),
+                              label: const Text('Xếp A-Z'),
+                            ),
+                          ],
+                        ],
                       ),
                       if (_selectedImages.isNotEmpty)
                         const Padding(
@@ -388,15 +423,24 @@ class _UploadComicScreenState extends State<UploadComicScreen> {
                     itemBuilder: (context, index) {
                       final img = _selectedImages[index];
                       return ListTile(
-                        key: ValueKey(img.path + index.toString()),
+                        key: ValueKey('${img.path}_$index'),
                         leading: Image.file(
                           File(img.path),
                           width: 48,
                           height: 64,
                           fit: BoxFit.cover,
                         ),
-                        title: Text('Trang ${index + 1}'),
-                        subtitle: Text(p.basename(img.path), maxLines: 1, overflow: TextOverflow.ellipsis),
+                        // Hiển thị trực tiếp tên file gốc to rõ
+                        title: Text(
+                          img.name,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w500, fontSize: 14),
+                        ),
+                        subtitle: Text(
+                          'Thứ tự: Trang ${index + 1}',
+                          style: const TextStyle(color: Colors.grey, fontSize: 12),
+                        ),
                         trailing: IconButton(
                           icon: const Icon(Icons.close, color: Colors.redAccent),
                           onPressed: () {
@@ -414,7 +458,7 @@ class _UploadComicScreenState extends State<UploadComicScreen> {
 }
 
 // ==========================================
-// 4. MÀN HÌNH ĐỌC TRUYỆN (CUỘN DỌC WEBTOON)
+// 4. MÀN HÌNH ĐỌC TRUYỆN (CUỘN DỌC CÓ KHOẢNG ĐEN PHÂN TRANG)
 // ==========================================
 class ReaderScreen extends StatefulWidget {
   final Comic comic;
@@ -423,6 +467,7 @@ class ReaderScreen extends StatefulWidget {
   @override
   State<ReaderScreen> createState() => _ReaderScreenState();
 }
+
 class _ReaderScreenState extends State<ReaderScreen> {
   bool _showUI = true;
 
