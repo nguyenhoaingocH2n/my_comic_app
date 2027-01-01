@@ -66,12 +66,17 @@ class Comic {
       );
 }
 
-// Model tạm giữ đường dẫn và tên gốc lúc chọn ảnh
+// Model tạm giữ đường dẫn, tên hiển thị và đánh dấu ảnh đã lưu sẵn hay mới chọn
 class SelectedImage {
   final String path;
   final String name;
+  final bool isExisting;
 
-  SelectedImage({required this.path, required this.name});
+  SelectedImage({
+    required this.path,
+    required this.name,
+    this.isExisting = false,
+  });
 }
 
 // ==========================================
@@ -111,12 +116,25 @@ class _HomeScreenState extends State<HomeScreen> {
     await prefs.setString('saved_comics', encoded);
   }
 
+  Future<void> _updateComicInList(Comic updated) async {
+    final idx = _comics.indexWhere((c) => c.id == updated.id);
+    if (idx != -1) {
+      setState(() => _comics[idx] = updated);
+      await _saveComics();
+    }
+  }
+
   Future<void> _deleteComic(Comic comic) async {
     for (final imgPath in comic.imagePaths) {
       final file = File(imgPath);
       if (await file.exists()) {
         await file.delete();
       }
+    }
+    final appDir = await getApplicationDocumentsDirectory();
+    final comicFolder = Directory(p.join(appDir.path, 'comics', comic.id));
+    if (await comicFolder.exists()) {
+      await comicFolder.delete(recursive: true);
     }
     setState(() {
       _comics.removeWhere((c) => c.id == comic.id);
@@ -140,6 +158,58 @@ class _HomeScreenState extends State<HomeScreen> {
             child: const Text('Xóa', style: TextStyle(color: Colors.redAccent)),
           ),
         ],
+      ),
+    );
+  }
+
+  // Menu nhấn giữ: Chỉnh sửa hoặc Xóa truyện
+  void _showComicOptions(Comic comic) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: const Color(0xFF1E1E1E),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(16.0),
+              child: Text(
+                comic.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+              ),
+            ),
+            const Divider(height: 1),
+            ListTile(
+              leading: const Icon(Icons.edit, color: Color(0xFFBB86FC)),
+              title: const Text('Chỉnh sửa truyện (tên / thêm / xóa ảnh)'),
+              onTap: () async {
+                Navigator.pop(ctx);
+                final Comic? updated = await Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => UploadComicScreen(existingComic: comic),
+                  ),
+                );
+                if (updated != null) {
+                  await _updateComicInList(updated);
+                }
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.delete_outline, color: Colors.redAccent),
+              title: const Text('Xóa truyện', style: TextStyle(color: Colors.redAccent)),
+              onTap: () {
+                Navigator.pop(ctx);
+                _confirmDelete(comic);
+              },
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -173,13 +243,16 @@ class _HomeScreenState extends State<HomeScreen> {
                     final comic = _comics[index];
                     final coverPath = comic.imagePaths.isNotEmpty ? comic.imagePaths.first : null;
                     return GestureDetector(
-                      onTap: () {
-                        Navigator.push(
+                      onTap: () async {
+                        final Comic? updatedFromReader = await Navigator.push(
                           context,
                           MaterialPageRoute(builder: (_) => ReaderScreen(comic: comic)),
                         );
+                        if (updatedFromReader != null) {
+                          await _updateComicInList(updatedFromReader);
+                        }
                       },
-                      onLongPress: () => _confirmDelete(comic),
+                      onLongPress: () => _showComicOptions(comic),
                       child: Card(
                         clipBehavior: Clip.antiAlias,
                         color: const Color(0xFF1E1E1E),
@@ -236,10 +309,11 @@ class _HomeScreenState extends State<HomeScreen> {
 }
 
 // ==========================================
-// 3. MÀN HÌNH ĐĂNG TRUYỆN (CHỌN TỪ TỆP + HIỆN TÊN GỐC)
+// 3. MÀN HÌNH ĐĂNG & CHỈNH SỬA TRUYỆN
 // ==========================================
 class UploadComicScreen extends StatefulWidget {
-  const UploadComicScreen({super.key});
+  final Comic? existingComic; // Nếu có dữ liệu -> chế độ Chỉnh sửa
+  const UploadComicScreen({super.key, this.existingComic});
 
   @override
   State<UploadComicScreen> createState() => _UploadComicScreenState();
@@ -251,10 +325,36 @@ class _UploadComicScreenState extends State<UploadComicScreen> {
   bool _isSaving = false;
   int _savedCount = 0;
 
+  bool get _isEditMode => widget.existingComic != null;
+
+  @override
+  void initState() {
+    super.initState();
+    if (_isEditMode) {
+      final comic = widget.existingComic!;
+      _titleController.text = comic.title;
+      for (final imgPath in comic.imagePaths) {
+        _selectedImages.add(
+          SelectedImage(
+            path: imgPath,
+            name: p.basename(imgPath),
+            isExisting: true,
+          ),
+        );
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _titleController.dispose();
+    super.dispose();
+  }
+
   // Mở trình quản lý tệp gốc của máy để thấy rõ tên file (1), (2), (3)...
   Future<void> _pickImagesFromFiles() async {
     final FilePickerResult? result = await FilePicker.platform.pickFiles(
-      type: FileType.any, // Buộc Android mở Trình quản lý Tệp thay vì Thư viện ảnh
+      type: FileType.any,
       allowMultiple: true,
     );
 
@@ -267,7 +367,8 @@ class _UploadComicScreenState extends State<UploadComicScreen> {
             _selectedImages.add(
               SelectedImage(
                 path: file.path!,
-                name: file.name, // Giữ đúng tên file gốc trong máy
+                name: file.name,
+                isExisting: false,
               ),
             );
           }
@@ -293,7 +394,7 @@ class _UploadComicScreenState extends State<UploadComicScreen> {
     }
     if (_selectedImages.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Vui lòng chọn ít nhất 1 ảnh!')),
+        const SnackBar(content: Text('Truyện cần ít nhất 1 ảnh!')),
       );
       return;
     }
@@ -304,42 +405,68 @@ class _UploadComicScreenState extends State<UploadComicScreen> {
     });
 
     final appDir = await getApplicationDocumentsDirectory();
-    final comicId = DateTime.now().millisecondsSinceEpoch.toString();
+    final comicId = _isEditMode
+        ? widget.existingComic!.id
+        : DateTime.now().millisecondsSinceEpoch.toString();
     final comicFolder = Directory(p.join(appDir.path, 'comics', comicId));
     await comicFolder.create(recursive: true);
 
+    final stamp = DateTime.now().millisecondsSinceEpoch;
     final List<String> savedPaths = [];
+    final Set<String> keptExistingPaths = {};
 
     for (int i = 0; i < _selectedImages.length; i++) {
-      final originalPath = _selectedImages[i].path;
-      final targetPath = p.join(comicFolder.path, 'page_${i.toString().padLeft(4, '0')}.jpg');
-
-      final XFile? compressedFile = await FlutterImageCompress.compressAndGetFile(
-        originalPath,
-        targetPath,
-        quality: 82,
-        format: CompressFormat.jpeg,
-      );
-
-      if (compressedFile != null) {
-        savedPaths.add(compressedFile.path);
+      final img = _selectedImages[i];
+      if (img.isExisting && File(img.path).existsSync()) {
+        // Ảnh cũ đã nén và lưu sẵn -> giữ nguyên đường dẫn, không nén lại
+        savedPaths.add(img.path);
+        keptExistingPaths.add(img.path);
       } else {
-        await File(originalPath).copy(targetPath);
-        savedPaths.add(targetPath);
+        // Ảnh mới chọn -> nén JPEG chất lượng 82% và lưu với tên duy nhất tránh ghi đè
+        final targetPath = p.join(
+          comicFolder.path,
+          'page_${stamp}_${i.toString().padLeft(4, '0')}.jpg',
+        );
+
+        final XFile? compressedFile = await FlutterImageCompress.compressAndGetFile(
+          img.path,
+          targetPath,
+          quality: 82,
+          format: CompressFormat.jpeg,
+        );
+
+        if (compressedFile != null) {
+          savedPaths.add(compressedFile.path);
+        } else {
+          await File(img.path).copy(targetPath);
+          savedPaths.add(targetPath);
+        }
       }
 
       setState(() => _savedCount = i + 1);
     }
 
-    final newComic = Comic(
+    // Dọn các file ảnh cũ đã bị người dùng bấm X xóa bỏ
+    if (_isEditMode) {
+      for (final oldPath in widget.existingComic!.imagePaths) {
+        if (!keptExistingPaths.contains(oldPath)) {
+          final oldFile = File(oldPath);
+          if (await oldFile.exists()) {
+            await oldFile.delete();
+          }
+        }
+      }
+    }
+
+    final resultComic = Comic(
       id: comicId,
       title: title,
       imagePaths: savedPaths,
-      createdAt: DateTime.now(),
+      createdAt: _isEditMode ? widget.existingComic!.createdAt : DateTime.now(),
     );
 
     if (mounted) {
-      Navigator.pop(context, newComic);
+      Navigator.pop(context, resultComic);
     }
   }
 
@@ -347,7 +474,7 @@ class _UploadComicScreenState extends State<UploadComicScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Đăng Truyện Mới'),
+        title: Text(_isEditMode ? 'Chỉnh Sửa Truyện' : 'Đăng Truyện Mới'),
         actions: [
           if (!_isSaving)
             TextButton(
@@ -363,7 +490,7 @@ class _UploadComicScreenState extends State<UploadComicScreen> {
                 children: [
                   const CircularProgressIndicator(),
                   const SizedBox(height: 16),
-                  Text('Đang nén & lưu ảnh: $_savedCount / ${_selectedImages.length}...'),
+                  Text('Đang xử lý & lưu ảnh: $_savedCount / ${_selectedImages.length}...'),
                 ],
               ),
             )
@@ -388,7 +515,9 @@ class _UploadComicScreenState extends State<UploadComicScreen> {
                             child: ElevatedButton.icon(
                               onPressed: _pickImagesFromFiles,
                               icon: const Icon(Icons.folder_open),
-                              label: Text('Chọn từ tệp (${_selectedImages.length})'),
+                              label: Text(_isEditMode
+                                  ? 'Thêm ảnh (${_selectedImages.length})'
+                                  : 'Chọn từ tệp (${_selectedImages.length})'),
                             ),
                           ),
                           if (_selectedImages.length > 1) ...[
@@ -405,7 +534,7 @@ class _UploadComicScreenState extends State<UploadComicScreen> {
                         const Padding(
                           padding: EdgeInsets.only(top: 8),
                           child: Text(
-                            'Mẹo: Giữ và kéo các mục bên dưới để đổi thứ tự trang.',
+                            'Mẹo: Giữ và kéo các mục bên dưới để đổi thứ tự trang. Bấm X để xóa bớt.',
                             style: TextStyle(color: Colors.grey, fontSize: 12),
                           ),
                         ),
@@ -426,13 +555,18 @@ class _UploadComicScreenState extends State<UploadComicScreen> {
                       final img = _selectedImages[index];
                       return ListTile(
                         key: ValueKey('${img.path}_$index'),
-                        leading: Image.file(
-                          File(img.path),
-                          width: 48,
-                          height: 64,
-                          fit: BoxFit.cover,
-                        ),
-                        // Hiển thị trực tiếp tên file gốc to rõ
+                        leading: File(img.path).existsSync()
+                            ? Image.file(
+                                File(img.path),
+                                width: 48,
+                                height: 64,
+                                fit: BoxFit.cover,
+                              )
+                            : const SizedBox(
+                                width: 48,
+                                height: 64,
+                                child: Icon(Icons.broken_image),
+                              ),
                         title: Text(
                           img.name,
                           maxLines: 2,
@@ -440,8 +574,13 @@ class _UploadComicScreenState extends State<UploadComicScreen> {
                           style: const TextStyle(fontWeight: FontWeight.w500, fontSize: 14),
                         ),
                         subtitle: Text(
-                          'Thứ tự: Trang ${index + 1}',
-                          style: const TextStyle(color: Colors.grey, fontSize: 12),
+                          img.isExisting
+                              ? 'Trang ${index + 1} • Đã lưu'
+                              : 'Trang ${index + 1} • Ảnh mới',
+                          style: TextStyle(
+                            color: img.isExisting ? Colors.grey : const Color(0xFF03DAC6),
+                            fontSize: 12,
+                          ),
                         ),
                         trailing: IconButton(
                           icon: const Icon(Icons.close, color: Colors.redAccent),
@@ -460,7 +599,7 @@ class _UploadComicScreenState extends State<UploadComicScreen> {
 }
 
 // ==========================================
-// 4. MÀN HÌNH ĐỌC TRUYỆN (CUỘN DỌC CÓ KHOẢNG ĐEN PHÂN TRANG)
+// 4. MÀN HÌNH ĐỌC TRUYỆN (CUỘN DỌC CÓ KHOẢNG ĐEN + NÚT EDIT)
 // ==========================================
 class ReaderScreen extends StatefulWidget {
   final Comic comic;
@@ -471,48 +610,86 @@ class ReaderScreen extends StatefulWidget {
 }
 
 class _ReaderScreenState extends State<ReaderScreen> {
+  late Comic _currentComic;
   bool _showUI = true;
+  bool _wasEdited = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _currentComic = widget.comic;
+  }
+
+  Future<void> _openEdit() async {
+    final Comic? updated = await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => UploadComicScreen(existingComic: _currentComic),
+      ),
+    );
+    if (updated != null && mounted) {
+      setState(() {
+        _currentComic = updated;
+        _wasEdited = true;
+      });
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.black,
-      body: Stack(
-        children: [
-          GestureDetector(
-            onTap: () => setState(() => _showUI = !_showUI),
-            child: ListView.separated(
-              padding: const EdgeInsets.only(top: 0, bottom: 24),
-              itemCount: widget.comic.imagePaths.length,
-              separatorBuilder: (context, index) => const SizedBox(height: 12),
-              itemBuilder: (context, index) {
-                final file = File(widget.comic.imagePaths[index]);
-                if (!file.existsSync()) {
-                  return const SizedBox(
-                    height: 200,
-                    child: Center(child: Text('Không tìm thấy ảnh')),
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop) {
+          Navigator.pop(context, _wasEdited ? _currentComic : null);
+        }
+      },
+      child: Scaffold(
+        backgroundColor: Colors.black,
+        body: Stack(
+          children: [
+            GestureDetector(
+              onTap: () => setState(() => _showUI = !_showUI),
+              child: ListView.separated(
+                padding: const EdgeInsets.only(top: 0, bottom: 24),
+                itemCount: _currentComic.imagePaths.length,
+                separatorBuilder: (context, index) => const SizedBox(height: 12),
+                itemBuilder: (context, index) {
+                  final file = File(_currentComic.imagePaths[index]);
+                  if (!file.existsSync()) {
+                    return const SizedBox(
+                      height: 200,
+                      child: Center(child: Text('Không tìm thấy ảnh')),
+                    );
+                  }
+                  return Image.file(
+                    file,
+                    fit: BoxFit.fitWidth,
+                    width: double.infinity,
+                    cacheWidth: 1080,
                   );
-                }
-                return Image.file(
-                  file,
-                  fit: BoxFit.fitWidth,
-                  width: double.infinity,
-                  cacheWidth: 1080,
-                );
-              },
-            ),
-          ),
-          if (_showUI)
-            Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
-              child: AppBar(
-                title: Text(widget.comic.title),
-                backgroundColor: Colors.black.withOpacity(0.75),
+                },
               ),
             ),
-        ],
+            if (_showUI)
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                child: AppBar(
+                  title: Text(_currentComic.title),
+                  backgroundColor: Colors.black.withOpacity(0.75),
+                  actions: [
+                    IconButton(
+                      tooltip: 'Chỉnh sửa truyện',
+                      icon: const Icon(Icons.edit),
+                      onPressed: _openEdit,
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
