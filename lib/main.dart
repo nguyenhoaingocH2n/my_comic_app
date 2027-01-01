@@ -66,7 +66,6 @@ class Comic {
       );
 }
 
-// Model tạm giữ đường dẫn, tên hiển thị và đánh dấu ảnh đã lưu sẵn hay mới chọn
 class SelectedImage {
   final String path;
   final String name;
@@ -80,7 +79,7 @@ class SelectedImage {
 }
 
 // ==========================================
-// 2. MÀN HÌNH TRANG CHỦ (DANH SÁCH TRUYỆN)
+// 2. MÀN HÌNH TRANG CHỦ + ĐỒNG BỘ WI-FI LAN
 // ==========================================
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -162,7 +161,6 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  // Menu nhấn giữ: Chỉnh sửa hoặc Xóa truyện
   void _showComicOptions(Comic comic) {
     showModalBottomSheet(
       context: context,
@@ -214,26 +212,60 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  // Mở màn hình Đồng bộ Wi-Fi LAN
+  Future<void> _openLanSync() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => LanSyncScreen(
+          comics: _comics,
+          onComicsImported: (List<Comic> imported) async {
+            int added = 0;
+            for (final c in imported) {
+              if (!_comics.any((e) => e.id == c.id)) {
+                _comics.add(c);
+                added++;
+              }
+            }
+            if (added > 0) {
+              _comics.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+              setState(() {});
+              await _saveComics();
+            }
+            return added;
+          },
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
         title: Text('Tủ Truyện (${_comics.length})'),
+        actions: [
+          IconButton(
+            tooltip: 'Đồng bộ qua Wi-Fi nội bộ',
+            icon: const Icon(Icons.wifi_protected_setup),
+            onPressed: _openLanSync,
+          ),
+        ],
       ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
           : _comics.isEmpty
               ? const Center(
                   child: Text(
-                    'Chưa có truyện nào.\nBấm nút + bên dưới để thêm truyện mới.',
+                    'Chưa có truyện nào.\nBấm nút + bên dưới để thêm truyện mới\nhoặc bấm biểu tượng Wi-Fi góc trên để nhận truyện.',
                     textAlign: TextAlign.center,
                     style: TextStyle(color: Colors.grey, fontSize: 16),
                   ),
                 )
               : GridView.builder(
                   padding: const EdgeInsets.all(12),
-                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 2,
+                  gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                    maxCrossAxisExtent: 220,
                     childAspectRatio: 0.72,
                     crossAxisSpacing: 12,
                     mainAxisSpacing: 12,
@@ -309,10 +341,286 @@ class _HomeScreenState extends State<HomeScreen> {
 }
 
 // ==========================================
-// 3. MÀN HÌNH ĐĂNG & CHỈNH SỬA TRUYỆN
+// 3. MÀN HÌNH ĐỒNG BỘ WI-FI NỘI BỘ (PC <-> ANDROID)
+// ==========================================
+class LanSyncScreen extends StatefulWidget {
+  final List<Comic> comics;
+  final Future<int> Function(List<Comic> imported) onComicsImported;
+
+  const LanSyncScreen({
+    super.key,
+    required this.comics,
+    required this.onComicsImported,
+  });
+
+  @override
+  State<LanSyncScreen> createState() => _LanSyncScreenState();
+}
+
+class _LanSyncScreenState extends State<LanSyncScreen> {
+  static const int _port = 8765;
+  HttpServer? _server;
+  String? _localIp;
+  bool _isHosting = false;
+  bool _isPulling = false;
+  String _statusText = 'Chọn 1 máy để Mở trạm phát, máy kia nhập IP để Nhận truyện.';
+  final TextEditingController _ipController = TextEditingController();
+
+  @override
+  void dispose() {
+    _stopServer();
+    _ipController.dispose();
+    super.dispose();
+  }
+
+  Future<String> _findLocalIp() async {
+    try {
+      final interfaces = await NetworkInterface.list(
+        type: InternetAddressType.IPv4,
+        includeLoopback: false,
+      );
+      for (final iface in interfaces) {
+        for (final addr in iface.addresses) {
+          if (!addr.isLoopback &&
+              (addr.address.startsWith('192.168.') ||
+                  addr.address.startsWith('10.') ||
+                  addr.address.startsWith('172.'))) {
+            return addr.address;
+          }
+        }
+      }
+      if (interfaces.isNotEmpty && interfaces.first.addresses.isNotEmpty) {
+        return interfaces.first.addresses.first.address;
+      }
+    } catch (_) {}
+    return 'Không tìm thấy IP';
+  }
+
+  Future<void> _startServer() async {
+    try {
+      final ip = await _findLocalIp();
+      _server = await HttpServer.bind(InternetAddress.anyIPv4, _port);
+      setState(() {
+        _localIp = ip;
+        _isHosting = true;
+        _statusText = 'Đang phát trên IP: $ip (cổng $_port)\nHãy nhập IP này vào máy kia để nhận truyện.';
+      });
+
+      _server!.listen((HttpRequest request) async {
+        final path = request.uri.path;
+        if (path == '/comics') {
+          final list = widget.comics.map((c) {
+            return {
+              'id': c.id,
+              'title': c.title,
+              'createdAt': c.createdAt.toIso8601String(),
+              'pageCount': c.imagePaths.length,
+            };
+          }).toList();
+          request.response
+            ..headers.contentType = ContentType.json
+            ..write(jsonEncode(list));
+          await request.response.close();
+        } else if (path == '/page') {
+          final id = request.uri.queryParameters['id'];
+          final indexStr = request.uri.queryParameters['index'];
+          final index = int.tryParse(indexStr ?? '') ?? -1;
+          final comic = widget.comics.where((c) => c.id == id).firstOrNull;
+          if (comic != null && index >= 0 && index < comic.imagePaths.length) {
+            final file = File(comic.imagePaths[index]);
+            if (await file.exists()) {
+              request.response.headers.contentType = ContentType('image', 'jpeg');
+              await request.response.addStream(file.openRead());
+              await request.response.close();
+              return;
+            }
+          }
+          request.response.statusCode = HttpStatus.notFound;
+          await request.response.close();
+        } else {
+          request.response.statusCode = HttpStatus.notFound;
+          await request.response.close();
+        }
+      });
+    } catch (e) {
+      setState(() => _statusText = 'Không mở được trạm phát: $e');
+    }
+  }
+
+  Future<void> _stopServer() async {
+    await _server?.close(force: true);
+    _server = null;
+    if (mounted) {
+      setState(() {
+        _isHosting = false;
+        _statusText = 'Đã tắt trạm phát.';
+      });
+    }
+  }
+
+  Future<void> _pullFromHost() async {
+    final targetIp = _ipController.text.trim();
+    if (targetIp.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Vui lòng nhập địa chỉ IP của máy kia!')),
+      );
+      return;
+    }
+
+    setState(() {
+      _isPulling = true;
+      _statusText = 'Đang kết nối tới $targetIp...';
+    });
+
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+    try {
+      final uri = Uri.parse('http://$targetIp:$_port/comics');
+      final req = await client.getUrl(uri);
+      final res = await req.close();
+      if (res.statusCode != 200) {
+        throw Exception('Máy kia phản hồi lỗi ${res.statusCode}');
+      }
+      final body = await res.transform(utf8.decoder).join();
+      final List<dynamic> remoteList = jsonDecode(body);
+
+      final appDir = await getApplicationDocumentsDirectory();
+      final List<Comic> newlyDownloaded = [];
+
+      for (int cIdx = 0; cIdx < remoteList.length; cIdx++) {
+        final item = remoteList[cIdx];
+        final String id = item['id'];
+        final String title = item['title'];
+        final DateTime createdAt = DateTime.parse(item['createdAt']);
+        final int pageCount = item['pageCount'];
+
+        // Bỏ qua nếu truyện đã có sẵn trên máy này
+        if (widget.comics.any((e) => e.id == id)) {
+          continue;
+        }
+
+        final comicFolder = Directory(p.join(appDir.path, 'comics', id));
+        await comicFolder.create(recursive: true);
+        final List<String> savedPaths = [];
+
+        for (int i = 0; i < pageCount; i++) {
+          setState(() {
+            _statusText = 'Đang tải "$title" (${i + 1}/$pageCount trang)...';
+          });
+          final pageUri = Uri.parse('http://$targetIp:$_port/page?id=$id&index=$i');
+          final pageReq = await client.getUrl(pageUri);
+          final pageRes = await pageReq.close();
+          if (pageRes.statusCode == 200) {
+            final targetFile = File(p.join(comicFolder.path, 'page_${i.toString().padLeft(4, '0')}.jpg'));
+            final sink = targetFile.openWrite();
+            await pageRes.pipe(sink);
+            savedPaths.add(targetFile.path);
+          }
+        }
+
+        if (savedPaths.isNotEmpty) {
+          newlyDownloaded.add(
+            Comic(
+              id: id,
+              title: title,
+              imagePaths: savedPaths,
+              createdAt: createdAt,
+            ),
+          );
+        }
+      }
+
+      final addedCount = await widget.onComicsImported(newlyDownloaded);
+      setState(() {
+        _statusText = addedCount > 0
+            ? 'Đồng bộ xong! Đã tải về $addedCount bộ truyện mới.'
+            : 'Hai máy đã đồng bộ, không có truyện mới nào cần tải thêm.';
+      });
+    } catch (e) {
+      setState(() {
+        _statusText = 'Lỗi kết nối: Hãy chắc chắn 2 máy chung Wi-Fi và máy kia đang bấm Mở trạm phát.\n($e)';
+      });
+    } finally {
+      client.close(force: true);
+      if (mounted) {
+        setState(() => _isPulling = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Đồng bộ qua Wi-Fi nội bộ')),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Card(
+              color: const Color(0xFF1E1E1E),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Text(
+                  _statusText,
+                  style: const TextStyle(fontSize: 15, height: 1.5),
+                ),
+              ),
+            ),
+            const SizedBox(height: 24),
+            const Text(
+              '1. Gửi truyện từ máy này sang máy kia',
+              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+            ),
+            const SizedBox(height: 10),
+            ElevatedButton.icon(
+              onPressed: _isPulling
+                  ? null
+                  : (_isHosting ? _stopServer : _startServer),
+              icon: Icon(_isHosting ? Icons.stop_circle : Icons.wifi_tethering),
+              label: Text(_isHosting
+                  ? 'Tắt trạm phát ($_localIp)'
+                  : 'Mở trạm phát (Gửi truyện)'),
+            ),
+            const SizedBox(height: 32),
+            const Divider(),
+            const SizedBox(height: 24),
+            const Text(
+              '2. Nhận truyện từ máy kia về máy này',
+              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _ipController,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(
+                labelText: 'Nhập IP máy gửi (VD: 192.168.1.15)',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 12),
+            ElevatedButton.icon(
+              onPressed: (_isPulling || _isHosting) ? null : _pullFromHost,
+              icon: _isPulling
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.download),
+              label: Text(_isPulling ? 'Đang tải về...' : 'Nhận truyện qua Wi-Fi'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ==========================================
+// 4. MÀN HÌNH ĐĂNG & CHỈNH SỬA TRUYỆN
 // ==========================================
 class UploadComicScreen extends StatefulWidget {
-  final Comic? existingComic; // Nếu có dữ liệu -> chế độ Chỉnh sửa
+  final Comic? existingComic;
   const UploadComicScreen({super.key, this.existingComic});
 
   @override
@@ -351,7 +659,6 @@ class _UploadComicScreenState extends State<UploadComicScreen> {
     super.dispose();
   }
 
-  // Mở trình quản lý tệp gốc của máy để thấy rõ tên file (1), (2), (3)...
   Future<void> _pickImagesFromFiles() async {
     final FilePickerResult? result = await FilePicker.platform.pickFiles(
       type: FileType.any,
@@ -377,7 +684,6 @@ class _UploadComicScreenState extends State<UploadComicScreen> {
     }
   }
 
-  // Hàm so sánh tự nhiên (Natural Sort): hiểu đúng 1, 2, ..., 9, 10, ..., 100
   int _naturalCompare(String a, String b) {
     final regex = RegExp(r'(\d+)|(\D+)');
     final matchesA = regex.allMatches(a.toLowerCase()).toList();
@@ -393,9 +699,9 @@ class _UploadComicScreenState extends State<UploadComicScreen> {
 
       int cmp;
       if (numA != null && numB != null) {
-        cmp = numA.compareTo(numB); // So sánh theo giá trị số (2 < 10)
+        cmp = numA.compareTo(numB);
       } else {
-        cmp = partA.compareTo(partB); // So sánh theo chữ cái bình thường
+        cmp = partA.compareTo(partB);
       }
 
       if (cmp != 0) return cmp;
@@ -403,7 +709,6 @@ class _UploadComicScreenState extends State<UploadComicScreen> {
     return matchesA.length.compareTo(matchesB.length);
   }
 
-  // Sắp xếp tự động theo tên file + số thứ tự tự nhiên (1 -> 2 -> ... -> 10 -> 100)
   void _sortByName() {
     setState(() {
       _selectedImages.sort((a, b) => _naturalCompare(a.name, b.name));
@@ -444,25 +749,28 @@ class _UploadComicScreenState extends State<UploadComicScreen> {
     for (int i = 0; i < _selectedImages.length; i++) {
       final img = _selectedImages[i];
       if (img.isExisting && File(img.path).existsSync()) {
-        // Ảnh cũ đã nén và lưu sẵn -> giữ nguyên đường dẫn, không nén lại
         savedPaths.add(img.path);
         keptExistingPaths.add(img.path);
       } else {
-        // Ảnh mới chọn -> nén JPEG chất lượng 82% và lưu với tên duy nhất tránh ghi đè
         final targetPath = p.join(
           comicFolder.path,
           'page_${stamp}_${i.toString().padLeft(4, '0')}.jpg',
         );
 
-        final XFile? compressedFile = await FlutterImageCompress.compressAndGetFile(
-          img.path,
-          targetPath,
-          quality: 82,
-          format: CompressFormat.jpeg,
-        );
-
-        if (compressedFile != null) {
-          savedPaths.add(compressedFile.path);
+        // Android: nén JPEG chất lượng 82%. Windows: sao chép trực tiếp
+        if (Platform.isAndroid || Platform.isIOS) {
+          final XFile? compressedFile = await FlutterImageCompress.compressAndGetFile(
+            img.path,
+            targetPath,
+            quality: 82,
+            format: CompressFormat.jpeg,
+          );
+          if (compressedFile != null) {
+            savedPaths.add(compressedFile.path);
+          } else {
+            await File(img.path).copy(targetPath);
+            savedPaths.add(targetPath);
+          }
         } else {
           await File(img.path).copy(targetPath);
           savedPaths.add(targetPath);
@@ -472,7 +780,6 @@ class _UploadComicScreenState extends State<UploadComicScreen> {
       setState(() => _savedCount = i + 1);
     }
 
-    // Dọn các file ảnh cũ đã bị người dùng bấm X xóa bỏ
     if (_isEditMode) {
       for (final oldPath in widget.existingComic!.imagePaths) {
         if (!keptExistingPaths.contains(oldPath)) {
@@ -625,7 +932,7 @@ class _UploadComicScreenState extends State<UploadComicScreen> {
 }
 
 // ==========================================
-// 4. MÀN HÌNH ĐỌC TRUYỆN (CUỘN DỌC CÓ KHOẢNG ĐEN + NÚT EDIT)
+// 5. MÀN HÌNH ĐỌC TRUYỆN (CUỘN DỌC CÓ KHOẢNG ĐEN + NÚT EDIT)
 // ==========================================
 class ReaderScreen extends StatefulWidget {
   final Comic comic;
