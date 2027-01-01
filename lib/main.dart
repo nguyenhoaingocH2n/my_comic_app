@@ -377,10 +377,36 @@ class _UploadComicScreenState extends State<UploadComicScreen> {
     }
   }
 
-  // Sắp xếp tự động theo tên file (A -> Z)
+  // Hàm so sánh tự nhiên (Natural Sort): hiểu đúng 1, 2, ..., 9, 10, ..., 100
+  int _naturalCompare(String a, String b) {
+    final regex = RegExp(r'(\d+)|(\D+)');
+    final matchesA = regex.allMatches(a.toLowerCase()).toList();
+    final matchesB = regex.allMatches(b.toLowerCase()).toList();
+
+    final minLen = matchesA.length < matchesB.length ? matchesA.length : matchesB.length;
+    for (int i = 0; i < minLen; i++) {
+      final partA = matchesA[i].group(0)!;
+      final partB = matchesB[i].group(0)!;
+
+      final numA = int.tryParse(partA);
+      final numB = int.tryParse(partB);
+
+      int cmp;
+      if (numA != null && numB != null) {
+        cmp = numA.compareTo(numB); // So sánh theo giá trị số (2 < 10)
+      } else {
+        cmp = partA.compareTo(partB); // So sánh theo chữ cái bình thường
+      }
+
+      if (cmp != 0) return cmp;
+    }
+    return matchesA.length.compareTo(matchesB.length);
+  }
+
+  // Sắp xếp tự động theo tên file + số thứ tự tự nhiên (1 -> 2 -> ... -> 10 -> 100)
   void _sortByName() {
     setState(() {
-      _selectedImages.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+      _selectedImages.sort((a, b) => _naturalCompare(a.name, b.name));
     });
   }
 
